@@ -2,6 +2,8 @@
 
 Two apps behind one ALB, using Gateway API and the AWS Load Balancer Controller.
 
+**Reference:** [AWS Load Balancer Controller adds general availability support for Kubernetes Gateway API](https://aws.amazon.com/blogs/networking-and-content-delivery/aws-load-balancer-controller-adds-general-availability-support-for-kubernetes-gateway-api/) (AWS blog). The blog uses `gateway.k8s.aws/v1beta1`, which is now deprecated. This repo uses `gateway.k8s.aws/v1`.
+
 | Component | Version |
 |---|---|
 | EKS | 1.37 |
@@ -183,7 +185,9 @@ kubectl -n kube-system logs -l app.kubernetes.io/name=aws-load-balancer-controll
 
 ## Cleanup
 
-Delete the Gateway before the controller or the cluster, otherwise the ALB stays in AWS.
+Follow this order. The controller deletes the ALB, so if you remove the controller first, the ALB stays in AWS and the Gateway gets stuck in deletion.
+
+### 1. Delete the apps and the Gateway
 
 ```bash
 kubectl delete -f 05-app1.yaml -f 06-app2.yaml
@@ -193,4 +197,51 @@ kubectl delete -f platform/02-alb-config.yaml
 kubectl delete -f platform/01-gateway-class.yaml  # also deletes the roboshop namespace and everything in it
 ```
 
-Also delete the Route 53 records.
+Check that the ALB is gone in the AWS console, and delete the Route 53 records.
+
+### 2. Uninstall the controller
+
+If the cluster has other Ingress or Gateway resources, delete them first.
+
+```bash
+helm uninstall aws-load-balancer-controller -n kube-system
+```
+
+### 3. Delete the ServiceAccount
+
+This deletes the ServiceAccount and its IAM role. Set the variables from step 1 of the setup again if this is a new terminal.
+
+```bash
+eksctl delete iamserviceaccount \
+  --cluster=$CLUSTER \
+  --region $REGION \
+  --namespace=kube-system \
+  --name=aws-load-balancer-controller \
+  --wait
+```
+
+### 4. Delete the CRDs (optional)
+
+`helm uninstall` does not delete CRDs. This also deletes every resource of these types in the cluster. Skip it if you are going to delete the cluster.
+
+```bash
+kubectl delete -f https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v3.8.0/helm/aws-load-balancer-controller/crds/gateway-crds.yaml
+kubectl delete -f https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v3.8.0/helm/aws-load-balancer-controller/crds/crds.yaml
+kubectl delete -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.0/standard-install.yaml
+```
+
+### 5. Delete the IAM policy (optional)
+
+Keep it if another cluster uses it, or if you will create the cluster again.
+
+```bash
+aws iam delete-policy --policy-arn arn:aws:iam::$ACCOUNT:policy/AWSLoadBalancerControllerIAMPolicy
+```
+
+If you get `DeleteConflict`, the policy has old versions. List them, delete each one that is not the default, and run the command again:
+
+```bash
+aws iam list-policy-versions --policy-arn arn:aws:iam::$ACCOUNT:policy/AWSLoadBalancerControllerIAMPolicy
+aws iam delete-policy-version --version-id v1 \
+  --policy-arn arn:aws:iam::$ACCOUNT:policy/AWSLoadBalancerControllerIAMPolicy
+```
